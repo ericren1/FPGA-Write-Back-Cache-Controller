@@ -4,7 +4,6 @@ A direct-mapped, write-back cache controller designed in VHDL and implemented on
 
 The project explores memory hierarchy design, hardware control logic, cache replacement policies, and FPGA-based verification.
 
-[View Project Report](docs/COE758-Project-1.docx)
 
 ## Overview
 
