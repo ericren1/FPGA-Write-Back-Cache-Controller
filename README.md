@@ -1,59 +1,157 @@
 # FPGA Write-Back Cache Controller
 
-**COE 758 – Digital Systems Engineering · Project 1 · Toronto Metropolitan University**
+A direct-mapped, write-back cache controller designed in VHDL and implemented on a Xilinx Spartan-3E FPGA as part of the **COE 758 – Digital Systems Engineering** course.
 
-I built this direct-mapped cache controller in VHDL for the Xilinx Spartan-3E FPGA as part of COE 758. Its 21-state controller handles byte reads and writes through a 256-byte Block RAM cache. On a conflict, it preserves modified data by writing back the old line before loading its replacement.
+The project explores memory hierarchy design, hardware control logic, cache replacement policies, and FPGA-based verification.
 
-[Download the project report (Word)](docs/COE758-Project-1.docx) · [View the controller RTL](rtl/cache_controller.vhd)
+[View Project Report](docs/COE758-Project-1.docx)
 
-The report includes the design diagrams, ChipScope waveforms and VHDL appendix. The four files in [rtl/](rtl/) are the source listings extracted from that appendix. This repository documents the course implementation. The original CPU stimulus generator, generated Xilinx cores and board constraints are required to rebuild it.
+## Overview
 
-## Architecture
+The cache controller acts as an intermediary between a CPU and main memory, managing read and write requests while maintaining data consistency through a write-back and write-allocate policy.
 
-`CPU_gen` issues eight predetermined requests. `cache_top` connects the request generator to `cache_controller`, the `SRAM` wrapper around Block RAM, the `SDRAMController` memory model and ChipScope debug cores.
+The design incorporates a 21-state finite state machine (FSM) to coordinate cache lookups, memory transfers, dirty block eviction, and transaction completion.
 
-| Address field | Bits | Purpose |
-| --- | --- | --- |
-| Tag | 15–8 | Identifies the memory block held in the selected line |
-| Index | 7–5 | Selects one of eight lines |
-| Offset | 4–0 | Selects one of 32 bytes in the line |
+## Technical Specifications
 
-Each line stores a tag, a valid bit and a dirty bit. A hit requires a valid line and a matching tag. The dirty bit determines whether eviction requires a write-back.
+| Parameter | Specification |
+|---|---|
+| Hardware Description Language | VHDL |
+| FPGA | Xilinx Spartan-3E |
+| Development Environment | Xilinx ISE |
+| Hardware Verification | Xilinx ChipScope |
+| Cache Architecture | Direct-Mapped |
+| Write Policy | Write-Back, Write-Allocate |
+| Cache Capacity | 256 Bytes |
+| Cache Lines | 8 |
+| Block Size | 32 Bytes |
+| Address Width | 16 Bits |
+| Data Width | 8 Bits |
+| Controller FSM | 21 States |
+| Main Memory Model | 2 KB |
 
-## Request handling
+## System Architecture
 
-The 21-state finite state machine latches the CPU request, lowers `CPU_RDY` and checks the selected line. Separate setup and wait states account for synchronous memory reads. On a miss, the controller fills the line before completing the original operation, including on a write miss.
+The system consists of five primary components.
 
-| Request | Controller action | Backing memory transfers |
-| --- | --- | --- |
-| Read hit | Return the selected byte from Block RAM | 0 |
-| Write hit | Update the byte and mark the line dirty | 0 |
-| Invalid or clean miss | Fetch the requested line | 32 reads |
-| Dirty miss | Write back the old line, then fetch the new line | 32 writes + 32 reads |
+| Module | Function |
+|---|---|
+| `cache_top` | Integrates the CPU, cache controller, memory modules, and debugging interfaces |
+| `CPU_gen` | Generates predefined CPU read and write transactions |
+| `cache_controller` | Manages cache operations, metadata, and memory transfers |
+| `SRAM` | Implements cache data storage using FPGA Block RAM |
+| `SDRAMController` | Models main memory for cache fills and write-back operations |
 
-The interface transfers one byte per strobe. The counts above measure transfers, not clock cycles.
+## Address Organization
 
-### Why the stored tag matters
+Each 16-bit CPU address is divided into three fields.
 
-Addresses `0x0024` and `0x0124` both select line 1, byte 4. If a write to `0x0024` leaves that line dirty, a subsequent read of `0x0124` must first preserve the modified data. The controller uses the **stored tag** to write back `0x0020–0x003F`, then uses the **requested tag** to load `0x0120–0x013F`.
+| Field | Address Bits | Width | Purpose |
+|---|---|---|---|
+| Tag | [15:8] | 8 bits | Identifies the stored memory block |
+| Index | [7:5] | 3 bits | Selects one of eight cache lines |
+| Offset | [4:0] | 5 bits | Selects a byte within a cache block |
 
-## Hardware verification
+Each cache line maintains a tag, valid bit, and dirty bit to determine cache availability and replacement requirements.
 
-ChipScope ILA captures documented read hits, write hits, clean write misses and dirty read misses. The controller groups its 21 internal states into eight debug codes for waveform inspection.
+## Cache Operations
 
-| Code | Phase | Signal to inspect |
-| --- | --- | --- |
-| 0–1 | Idle and lookup | CPU address, `CPU_CS`, `CPU_WR_RD` |
-| 2–3 | Read or write hit | `SRAM_WEN` distinguishes writes |
-| 4 | Miss check | Next phase selects write-back or fill |
-| 5 | Write-back | `MEM_STRB` pulses with `MEM_WR_RD = 1` |
-| 6 | Fill | `MEM_STRB` pulses with `MEM_WR_RD = 0` and repeated `SRAM_WEN` activity |
-| 7 | Finish | `CPU_RDY` returns high |
+### Read Hit
+- Validates the stored tag and valid bit.
+- Retrieves the requested byte from Block RAM.
+- Returns data to the CPU without accessing main memory.
 
-To inspect a dirty eviction, trigger on debug code 5 and capture through code 7. Check that all 32 write strobes precede the 32 read strobes. A clean miss skips code 5.
+### Write Hit
+- Updates the requested byte in Block RAM.
+- Sets the dirty bit to indicate modified data.
+- Defers main memory updates until eviction.
 
-## Reproduction and scope
+### Clean Miss
+- Retrieves the requested 32-byte block from main memory.
+- Updates the cache tag and metadata.
+- Completes the original CPU request.
 
-The original hardware setup uses Xilinx ISE, Spartan-3E and ChipScope. A complete build requires the VHDL modules above, the CPU stimulus generator, matching Block RAM and ICON/ILA/VIO cores, and board constraints. Select `cache_top` as the implementation top level. The report's VHDL appendix alone is insufficient for a standalone board build.
+### Dirty Miss
+- Writes the modified 32-byte block back to main memory.
+- Retrieves the newly requested block.
+- Updates cache metadata and completes the CPU request.
 
-The backing store is a 2 KiB synchronous memory model initialized to `0xAA`. It uses address bits 10–0, so addresses separated by 2 KiB alias. Use addresses within the first 2 KiB for distinct test locations. The design exercises cache protocol behavior without implementing a physical SDRAM interface.
+## Finite State Machine
+
+The controller implements 21 internal states grouped into eight observable operational phases.
+
+| Debug Code | Operation |
+|---|---|
+| 0 | Idle |
+| 1 | Cache Lookup |
+| 2 | Read Hit |
+| 3 | Write Hit |
+| 4 | Miss Handling |
+| 5 | Dirty Block Write-Back |
+| 6 | Cache Block Fill |
+| 7 | Transaction Completion |
+
+Dedicated setup and wait states accommodate synchronous memory access latency and coordinate data transfers between memory components.
+
+## Hardware Verification
+
+The design was synthesized and implemented on a Xilinx Spartan-3E FPGA. Hardware behavior was verified using Xilinx ChipScope Integrated Logic Analyzer (ILA).
+
+The verification process covered:
+
+- Read and write cache hits
+- Clean and dirty cache misses
+- Tag comparison and metadata updates
+- 32-byte block transfers
+- Memory read and write sequencing
+- CPU request and ready handshaking
+
+### Memory Transfer Analysis
+
+| Operation | Main Memory Reads | Main Memory Writes | Total Transfers |
+|---|---:|---:|---:|
+| Read Hit | 0 | 0 | 0 |
+| Write Hit | 0 | 0 | 0 |
+| Clean Miss | 32 | 0 | 32 |
+| Dirty Miss | 32 | 32 | 64 |
+
+ChipScope waveform captures confirmed the expected transaction ordering, with cache hits requiring no main memory transfers and dirty misses requiring both write-back and block replacement.
+
+Detailed waveform captures, state diagrams, and verification results are available in the project report.
+
+## Repository Structure
+
+    fpga-cache-controller/
+    ├── README.md
+    ├── rtl/
+    │   ├── cache_top.vhd
+    │   ├── cache_controller.vhd
+    │   ├── SRAM.vhd
+    │   └── SDRAMController.vhd
+    └── docs/
+        └── COE758-Project-1.docx
+
+## Tools and Technologies
+
+- VHDL
+- Xilinx ISE
+- Xilinx Spartan-3E FPGA
+- Xilinx ChipScope ILA
+- FPGA Block RAM
+
+## Implementation Notes
+
+The repository contains the core VHDL source modules and project documentation. Reproducing the original FPGA implementation requires the corresponding CPU stimulus generator, Xilinx-generated Block RAM and ChipScope IP cores, and board-specific constraints.
+
+The main memory subsystem uses a synchronous memory model for evaluating cache controller behavior.
+
+## Engineering Concepts
+
+- RTL Design
+- Computer Architecture
+- Memory Hierarchy
+- Finite State Machines
+- Cache Coherency Metadata
+- Synchronous Digital Logic
+- FPGA Implementation
+- Hardware Debugging and Verification
